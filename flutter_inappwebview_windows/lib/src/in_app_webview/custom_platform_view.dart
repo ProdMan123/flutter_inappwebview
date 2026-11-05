@@ -500,6 +500,10 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                   // Also covers PointerScrollInertiaCancelEvent.
                   _stopFling();
                   if (signal is PointerScrollEvent) {
+                    // Native scrolls at the last hover position, which is stale
+                    // when the layout moved under a still mouse, and can fall
+                    // outside the view, where WebView2 drops the wheel.
+                    _controller._setCursorPos(signal.localPosition);
                     _controller._setScrollDelta(
                       -signal.scrollDelta.dx,
                       -signal.scrollDelta.dy,
@@ -508,6 +512,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                 },
                 onPointerPanZoomStart: (ev) {
                   _stopFling();
+                  _controller._setCursorPos(ev.localPosition);
                   _panVelocity =
                       VelocityTracker.withKind(PointerDeviceKind.trackpad);
                 },
