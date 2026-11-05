@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -4123,10 +4125,27 @@ namespace flutter_inappwebview_plugin
       lines = 3;
     }
     double& remainder = horizontal ? scrollRemainderX_ : scrollRemainderY_;
-    const double units = remainder + delta * settings->scrollMultiplier *
-      WHEEL_DELTA / (lines * 100.0 / 3.0);
-    const auto offset = static_cast<short>(units);
-    remainder = units - offset;
+    constexpr double kOverflowedScrollDelta = 1e8;
+    short offset;
+    if (std::abs(delta) >= kOverflowedScrollDelta) {
+      // Windows "one screen at a time": Flutter's engine passes its scroll
+      // multiplier (lines * 100/3) as an int, and WHEEL_PAGESCROLL overflows
+      // it, so the delta's size means nothing. Send one notch; Chromium reads
+      // the same setting and scrolls a page.
+      remainder = 0;
+#if defined(_M_ARM64)
+      offset = delta < 0 ? -WHEEL_DELTA : WHEEL_DELTA;
+#else
+      // x86/x64 overflow to INT_MIN, which also flips the sign.
+      offset = delta < 0 ? WHEEL_DELTA : -WHEEL_DELTA;
+#endif
+    }
+    else {
+      const double units = remainder + delta * settings->scrollMultiplier *
+        WHEEL_DELTA / (lines * 100.0 / 3.0);
+      offset = static_cast<short>(std::clamp(units, -32768.0, 32767.0));
+      remainder = units - offset;
+    }
     if (offset == 0) {
       return;
     }
