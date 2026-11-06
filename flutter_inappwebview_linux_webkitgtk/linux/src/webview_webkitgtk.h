@@ -11,7 +11,8 @@
 // the web-process sandbox, or the overlay setBounds / acknowledgment
 // contract. Keep the line in this exact form; build checks parse it.
 // 1: fl-start 85566151 behavior.
-#define SCOMM_LINUX_WEBKITGTK_CONTRACT 1
+// 2: the sandbox turns on only after bwrap really starts; crashes reach Dart.
+#define SCOMM_LINUX_WEBKITGTK_CONTRACT 2
 
 G_BEGIN_DECLS
 
@@ -55,7 +56,8 @@ struct _WebViewWebKitGTK
 // host can launch it. Must run before the context spawns its first web process.
 void webview_webkitgtk_configure_context_sandbox(WebKitWebContext *context);
 
-// "enabled", "unavailable_no_bwrap", "unavailable_snap", or "unset".
+// "enabled", "unavailable_no_bwrap", "unavailable_no_dbus_proxy",
+// "unavailable_userns_denied", "unavailable_snap", or "unset".
 const gchar *webview_webkitgtk_sandbox_status(void);
 
 // Create a new WebKitGTK WebView instance

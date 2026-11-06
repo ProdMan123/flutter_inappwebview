@@ -29,6 +29,7 @@ class WebKitGtkChannelDispatcher {
     'onLoadError',
     'shouldOverrideUrlLoading',
     'onMessage',
+    'onWebProcessTerminated',
   };
 
   /// [NavigationActionPolicy.CANCEL] on the wire.
@@ -48,9 +49,26 @@ class WebKitGtkChannelDispatcher {
     _viewHandlers[viewId] = handler;
   }
 
-  static void unregisterView(int viewId) {
+  /// Removes [handler] if it still owns [viewId] and returns whether it did.
+  ///
+  /// A keep-alive view can be taken over by a new widget in the frame that
+  /// replaces the old one, so the old widget's dispose runs after the new
+  /// widget registered. It must not remove the new handler, or touch the view.
+  static bool unregisterView(
+    int viewId,
+    Future<dynamic> Function(MethodCall) handler,
+  ) {
+    if (_viewHandlers[viewId] != handler) return false;
     _viewHandlers.remove(viewId);
+    return true;
   }
+
+  /// Whether [handler] is the one currently receiving [viewId]'s events.
+  static bool ownsView(
+    int viewId,
+    Future<dynamic> Function(MethodCall) handler,
+  ) =>
+      _viewHandlers[viewId] == handler;
 
   /// Legacy / host-app callbacks (separate-window path, shortcuts, etc.).
   static void setFallbackHandler(
@@ -86,33 +104,26 @@ class WebKitGtkChannelDispatcher {
       return null;
     }
 
+    // One lookup per request. The view's handler consults the process-wide
+    // resolver itself; a parked view (no handler) goes straight to it. A view
+    // never answers for a peer, and a miss must not re-run the resolver (and
+    // log the miss) once per open view before native reports it.
+    if (call.method == 'onLoadResourceWithCustomScheme') {
+      final owner = viewId == null ? null : _viewHandlers[viewId];
+      return owner != null ? owner(call) : resolveCustomSchemeMethodCall(call);
+    }
+
     if (viewId != null) {
       final targeted = _viewHandlers[viewId];
       if (targeted != null) {
-        final result = await targeted(call);
-        // Custom-scheme content is view-agnostic (Dart LocalhostServerService).
-        // If this view's overlay returned null (handler not wired yet), try peers
-        // before falling through to native scheme_routes / NOT_FOUND.
-        if (result != null ||
-            call.method != 'onLoadResourceWithCustomScheme') {
-          return result;
-        }
+        return call.method == 'onMessage'
+            ? _settleBridgeMessage(call, targeted)
+            : targeted(call);
       }
     }
 
     if (viewId != null && _viewScopedMethods.contains(call.method)) {
       return _unroutedViewEvent(call, viewId);
-    }
-
-    if (call.method == 'onLoadResourceWithCustomScheme') {
-      for (final entry in _viewHandlers.entries) {
-        if (entry.key == viewId) continue;
-        final result = await entry.value(call);
-        if (result != null) return result;
-      }
-      // Process-wide resolver (no controller required).
-      final global = await resolveCustomSchemeMethodCall(call);
-      if (global != null) return global;
     }
 
     // Events that omit viewId (separate-window callbacks, older native
@@ -131,6 +142,29 @@ class WebKitGtkChannelDispatcher {
     }
 
     return null;
+  }
+
+  /// Native settles the page's `callHandler` promise only from a reply that
+  /// carries the message id, so every outcome here has to produce one. A thrown
+  /// handler or a null result (controller not attached yet) would otherwise
+  /// leave the page waiting forever.
+  static Future<dynamic> _settleBridgeMessage(
+    MethodCall call,
+    Future<dynamic> Function(MethodCall) handler,
+  ) async {
+    try {
+      final result = await handler(call);
+      if (result != null) return result;
+      return jsonEncode({
+        'id': _bridgeMessageId(call.arguments),
+        'error': 'JavaScript handler is not ready',
+      });
+    } catch (error) {
+      return jsonEncode({
+        'id': _bridgeMessageId(call.arguments),
+        'error': error.toString(),
+      });
+    }
   }
 
   /// Fail-closed answer for a view-scoped event whose view has no handler.

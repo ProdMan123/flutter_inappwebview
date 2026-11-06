@@ -70,11 +70,13 @@ class WebViewControllerWebKitGTK {
 
   Future<void> dispose({bool keepAlive = false}) async {
     if (_disposed) return;
+    // Before the await: a second caller must not reach native while the first
+    // is in flight, because native answers NOT_FOUND for a destroyed view.
+    if (!keepAlive) _disposed = true;
     await _channel.invokeMethod<void>('dispose', {
       'viewId': _viewId,
       'keepAlive': keepAlive,
     });
-    if (!keepAlive) _disposed = true;
   }
 
   int get viewId => _viewId;

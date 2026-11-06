@@ -68,13 +68,16 @@ static void script_handler_user_data_free(gpointer data)
 static const char kInAppWebViewBridgeScript[] =
     "(function(){"
     "if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){return;}"
-    "var seq=0,pending={};"
+    // seq restarts with each document while a reply can outlive a navigation,
+    // so ids carry a per-document prefix: a late reply to the previous document
+    // must not settle a promise in this one.
+    "var seq=0,pending={},doc=Date.now().toString(36)+Math.random().toString(36).slice(2);"
     "function wkPost(name,body){"
     "window.webkit.messageHandlers[name].postMessage(body);"
     "}"
     "window.flutter_inappwebview={"
     "callHandler:function(name){"
-    "var args=Array.prototype.slice.call(arguments,1),id=String(++seq);"
+    "var args=Array.prototype.slice.call(arguments,1),id=doc+':'+(++seq);"
     "return new Promise(function(resolve,reject){"
     "pending[id]={resolve:resolve,reject:reject};"
     "try{wkPost(name,JSON.stringify({id:id,args:args}));}"
@@ -202,6 +205,10 @@ static void on_load_failed(WebKitWebView *web_view,
                            const gchar *failing_uri,
                            GError *error,
                            gpointer user_data);
+
+static void on_web_process_terminated(WebKitWebView *web_view,
+                                      WebKitWebProcessTerminationReason reason,
+                                      gpointer user_data);
 
 static void on_script_message_for_handler(WebKitUserContentManager *manager,
                                             WebKitJavascriptResult *js_result,
@@ -429,9 +436,12 @@ static void on_dart_custom_scheme_result(GObject *source_object,
     content_type = fl_value_get_string(content_type_value);
   }
 
-  gpointer copied = g_memdup2(bytes, length);
-  GInputStream *stream =
-      g_memory_input_stream_new_from_data(copied, length, g_free);
+  // The stream borrows the channel's buffer instead of copying it again, which
+  // matters for large inline images and attachment previews.
+  g_autoptr(GBytes) body = g_bytes_new_with_free_func(
+      bytes, length, reinterpret_cast<GDestroyNotify>(fl_value_unref),
+      fl_value_ref(data_value));
+  GInputStream *stream = g_memory_input_stream_new_from_bytes(body);
   finish_scheme_request_for_fetch(request, stream, (gint64)length,
                                   content_type);
   g_object_unref(stream);
@@ -440,28 +450,67 @@ static void on_dart_custom_scheme_result(GObject *source_object,
 
 static const gchar *g_sandbox_status = "unset";
 
+// bwrap on PATH does not mean bwrap can run. libwebkit2gtk-4.1-0 depends on
+// bubblewrap, so Ubuntu 24.04 always has it, while AppArmor there denies
+// unprivileged user namespaces to any app without its own profile. bwrap then
+// exits with "setting up uid map: Permission denied" and WebKit aborts the
+// whole app (SIGTRAP) when the first web process starts. Containers fail the
+// same way. So try the namespaces WebKit will ask for before committing to it.
+static const gchar *probe_bubblewrap_sandbox(void)
+{
+  g_autofree gchar *bwrap = g_find_program_in_path("bwrap");
+  if (!bwrap)
+    return "unavailable_no_bwrap";
+
+  // WebKit proxies D-Bus into the sandbox and aborts without this helper.
+  g_autofree gchar *dbus_proxy = g_find_program_in_path("xdg-dbus-proxy");
+  if (!dbus_proxy)
+    return "unavailable_no_dbus_proxy";
+
+  const gchar *const argv[] = {bwrap,
+                               "--unshare-user",
+                               "--unshare-pid",
+                               "--unshare-ipc",
+                               "--unshare-uts",
+                               "--unshare-net",
+                               "--die-with-parent",
+                               "--ro-bind",
+                               "/",
+                               "/",
+                               "true",
+                               nullptr};
+  gint wait_status = 0;
+  g_autoptr(GError) error = nullptr;
+  const gboolean spawned = g_spawn_sync(
+      nullptr, const_cast<gchar **>(argv), nullptr,
+      static_cast<GSpawnFlags>(G_SPAWN_STDOUT_TO_DEV_NULL |
+                               G_SPAWN_STDERR_TO_DEV_NULL),
+      nullptr, nullptr, nullptr, nullptr, &wait_status, &error);
+  if (!spawned || !g_spawn_check_wait_status(wait_status, nullptr))
+    return "unavailable_userns_denied";
+  return "enabled";
+}
+
 // The 4.1 API leaves the web-process sandbox off, so hostile page content
 // would run with the whole app's permissions. WebKit aborts if it cannot
 // launch the sandbox, so only turn it on where it can start: inside Flatpak
-// (WebKit uses the Flatpak portal's sub-sandbox) or when bwrap is installed.
+// (WebKit uses the Flatpak portal's sub-sandbox) or where bwrap really runs.
 // Snap confinement blocks bwrap's user namespaces.
 void webview_webkitgtk_configure_context_sandbox(WebKitWebContext *context)
 {
   if (!context)
     return;
 
-  if (g_file_test("/.flatpak-info", G_FILE_TEST_EXISTS))
+  // One answer per process: every blocked view has its own context, and the
+  // answer cannot change while the app runs.
+  if (g_strcmp0(g_sandbox_status, "unset") == 0)
   {
-    g_sandbox_status = "enabled";
-  }
-  else if (g_getenv("SNAP") != nullptr)
-  {
-    g_sandbox_status = "unavailable_snap";
-  }
-  else
-  {
-    g_autofree gchar *bwrap = g_find_program_in_path("bwrap");
-    g_sandbox_status = bwrap ? "enabled" : "unavailable_no_bwrap";
+    if (g_file_test("/.flatpak-info", G_FILE_TEST_EXISTS))
+      g_sandbox_status = "enabled";
+    else if (g_getenv("SNAP") != nullptr)
+      g_sandbox_status = "unavailable_snap";
+    else
+      g_sandbox_status = probe_bubblewrap_sandbox();
   }
 
   if (g_strcmp0(g_sandbox_status, "enabled") == 0)
@@ -539,6 +588,8 @@ WebViewWebKitGTK *webview_webkitgtk_new(
                    G_CALLBACK(on_load_changed), instance);
   g_signal_connect(instance->web_view, "load-failed",
                    G_CALLBACK(on_load_failed), instance);
+  g_signal_connect(instance->web_view, "web-process-terminated",
+                   G_CALLBACK(on_web_process_terminated), instance);
 
   // InAppWebView-compatible JS channels (see flutter_inappwebview bridge script).
   webview_webkitgtk_register_message_handler(instance, "emailComposer");
@@ -567,11 +618,20 @@ void webview_webkitgtk_destroy(WebViewWebKitGTK *instance)
   // crashes when the window was destroyed next (e.g. mailbox dispose after UI
   // layout changes like opening the AI sidebar).
 
-  if (instance->user_content_manager)
+  // Message handlers are connected with their ScriptHandlerUserData, not the
+  // instance, and that data is freed below. The manager can outlive this call
+  // (the web view holds it while a reply is still in flight), so a late message
+  // would otherwise run with freed data.
+  if (instance->user_content_manager && instance->script_handlers)
   {
-    g_signal_handlers_disconnect_matched(instance->user_content_manager,
-                                         G_SIGNAL_MATCH_DATA, 0, 0, nullptr,
-                                         nullptr, instance);
+    GHashTableIter iter;
+    gpointer handler_data = nullptr;
+    g_hash_table_iter_init(&iter, instance->script_handlers);
+    while (g_hash_table_iter_next(&iter, nullptr, &handler_data))
+    {
+      g_signal_handlers_disconnect_by_data(instance->user_content_manager,
+                                           handler_data);
+    }
   }
 
   if (instance->web_view)
@@ -1192,7 +1252,14 @@ static void on_load_failed(WebKitWebView *web_view,
   gint error_code = error ? error->code : -1;
   const gchar *error_message = error ? error->message : "Unknown error";
 
-  if (error_code != 102 && error_code != 302)
+  // A superseded or policy-stopped load is routine.
+  const gboolean cancelled =
+      error != nullptr &&
+      (g_error_matches(error, WEBKIT_NETWORK_ERROR,
+                       WEBKIT_NETWORK_ERROR_CANCELLED) ||
+       g_error_matches(error, WEBKIT_POLICY_ERROR,
+                       WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE));
+  if (!cancelled)
   {
     g_warning("🐧 Load failed: %s (code: %d, message: %s)\n",
               failing_uri ? failing_uri : "null", error_code, error_message);
@@ -1213,6 +1280,34 @@ static void on_load_failed(WebKitWebView *web_view,
       args, "message", fl_value_new_string(error_message));
   fl_method_channel_invoke_method(
       instance->method_channel, "onLoadError", args, nullptr, nullptr, nullptr);
+}
+
+// Signal handler: web-process-terminated. Hostile mail can crash the web
+// process; without this the overlay stays blank and nothing tells the app.
+static void on_web_process_terminated(WebKitWebView *web_view,
+                                      WebKitWebProcessTerminationReason reason,
+                                      gpointer user_data)
+{
+  (void)web_view;
+  WebViewWebKitGTK *instance = static_cast<WebViewWebKitGTK *>(user_data);
+  if (!instance || !instance->method_channel ||
+      reason == WEBKIT_WEB_PROCESS_TERMINATED_BY_API)
+  {
+    return;
+  }
+
+  const gboolean crashed = reason == WEBKIT_WEB_PROCESS_CRASHED;
+  g_warning("Scomm WebKitGTK web process %s (view_id=%ld)",
+            crashed ? "crashed" : "exceeded its memory limit",
+            (long)instance->view_id);
+
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "viewId",
+                           fl_value_new_int((int64_t)instance->view_id));
+  fl_value_set_string_take(args, "didCrash", fl_value_new_bool(crashed));
+  fl_method_channel_invoke_method(instance->method_channel,
+                                  "onWebProcessTerminated", args, nullptr,
+                                  nullptr, nullptr);
 }
 
 // Signal handler: script-message-received::<handler_name>
@@ -1251,14 +1346,19 @@ static void on_script_message_for_handler(WebKitUserContentManager *manager,
       handler_data->instance, handler_data->handler_name, payload);
 }
 
-static WebKitUserScriptInjectionTime injection_time_from_string(
-    const gchar *value)
+// UserScript.toMap() sends the native value (0 start, 1 end); older callers
+// send the name.
+static WebKitUserScriptInjectionTime injection_time_from_value(FlValue *value)
 {
-  if (value && g_strcmp0(value, "AT_DOCUMENT_END") == 0)
-  {
-    return WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END;
-  }
-  return WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START;
+  if (!value)
+    return WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START;
+  const FlValueType type = fl_value_get_type(value);
+  const gboolean at_end =
+      (type == FL_VALUE_TYPE_INT && fl_value_get_int(value) == 1) ||
+      (type == FL_VALUE_TYPE_STRING &&
+       g_strcmp0(fl_value_get_string(value), "AT_DOCUMENT_END") == 0);
+  return at_end ? WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END
+                : WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START;
 }
 
 void webview_webkitgtk_add_user_scripts_from_flvalue(
@@ -1288,13 +1388,8 @@ void webview_webkitgtk_add_user_scripts_from_flvalue(
       continue;
     }
     const gchar *source = fl_value_get_string(source_value);
-    WebKitUserScriptInjectionTime injection_time =
-        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START;
-    FlValue *time_value = fl_value_lookup_string(entry, "injectionTime");
-    if (time_value && fl_value_get_type(time_value) == FL_VALUE_TYPE_STRING)
-    {
-      injection_time = injection_time_from_string(fl_value_get_string(time_value));
-    }
+    WebKitUserScriptInjectionTime injection_time = injection_time_from_value(
+        fl_value_lookup_string(entry, "injectionTime"));
     gboolean for_main_frame_only = TRUE;
     FlValue *main_frame_value = fl_value_lookup_string(entry, "forMainFrameOnly");
     if (main_frame_value && fl_value_get_type(main_frame_value) == FL_VALUE_TYPE_BOOL)

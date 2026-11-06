@@ -129,12 +129,18 @@ namespace
       return;
     }
 
-    const gboolean enable_cache = flutter_map_get_bool(map, "enableCache", TRUE);
+    // Each key below first reads the InAppWebViewSettings.toMap() name, which
+    // is what the InAppWebView path sends, then the name the legacy
+    // LinuxMailWebView payload uses.
+    const gboolean enable_cache = flutter_map_get_bool(
+        map, "cacheEnabled", flutter_map_get_bool(map, "enableCache", TRUE));
     const WebKitCacheModel cache_model =
         enable_cache ? WEBKIT_CACHE_MODEL_WEB_BROWSER : WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER;
     webkit_web_context_set_cache_model(ctx, cache_model);
 
-    const gboolean block_third_party = flutter_map_get_bool(map, "blockThirdPartyCookies", FALSE);
+    const gboolean block_third_party = !flutter_map_get_bool(
+        map, "thirdPartyCookiesEnabled",
+        !flutter_map_get_bool(map, "blockThirdPartyCookies", FALSE));
     const WebKitCookieAcceptPolicy cookie_policy =
         block_third_party ? WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY
                           : WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS;
@@ -226,7 +232,10 @@ namespace
       g_warning("Scomm WebKitGTK network content filter save failed: %s",
                 error->message);
     }
-    else if (ctx->web_view && ctx->manager && filter)
+    // The view may have been unsealed while the filter compiled.
+    else if (ctx->web_view && ctx->manager && filter &&
+             g_object_get_data(G_OBJECT(ctx->web_view),
+                               "scomm-network-filter") != nullptr)
     {
       webkit_user_content_manager_remove_filter_by_id(ctx->manager,
                                                       kNetworkBlockFilterId);
@@ -485,6 +494,7 @@ void webview_webkitgtk_apply_flutter_settings_map(WebViewWebKitGTK *instance, Fl
     webkit_settings_set_enable_media_stream(settings, FALSE);
     webkit_settings_set_enable_webaudio(settings, FALSE);
     webkit_settings_set_enable_webgl(settings, FALSE);
+    webkit_settings_set_enable_media(settings, FALSE);
     return;
   }
 
@@ -505,10 +515,13 @@ void webview_webkitgtk_apply_flutter_settings_map(WebViewWebKitGTK *instance, Fl
   const gboolean js_enabled = flutter_map_get_bool(map, "javaScriptEnabled", TRUE);
   webkit_settings_set_enable_javascript(settings, js_enabled);
 
-  const gboolean load_images = flutter_map_get_bool(map, "enableImages", TRUE);
+  const gboolean load_images = flutter_map_get_bool(
+      map, "loadsImagesAutomatically",
+      flutter_map_get_bool(map, "enableImages", TRUE));
   webkit_settings_set_auto_load_images(settings, load_images);
 
-  const gboolean enable_zoom = flutter_map_get_bool(map, "enableZoom", FALSE);
+  const gboolean enable_zoom = flutter_map_get_bool(
+      map, "supportZoom", flutter_map_get_bool(map, "enableZoom", FALSE));
   webkit_settings_set_zoom_text_only(settings, !enable_zoom);
 
   const gboolean media_gesture = flutter_map_get_bool(map, "mediaPlaybackRequiresUserGesture", TRUE);
@@ -550,6 +563,9 @@ void webview_webkitgtk_apply_flutter_settings_map(WebViewWebKitGTK *instance, Fl
   webkit_settings_set_enable_media_stream(settings, FALSE);
   webkit_settings_set_enable_webaudio(settings, FALSE);
   webkit_settings_set_enable_webgl(settings, FALSE);
+  // CSP already answers media-src 'none' on every mail surface; this also keeps
+  // GStreamer parsers out of reach if a document escapes that policy.
+  webkit_settings_set_enable_media(settings, FALSE);
 }
 
 void webview_webkitgtk_flutter_settings_install_handlers(WebViewWebKitGTK *instance)

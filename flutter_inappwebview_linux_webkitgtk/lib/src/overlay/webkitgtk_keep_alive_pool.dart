@@ -16,12 +16,20 @@ class WebKitGtkKeepAlivePool {
     return _entries[keepAliveId]?.controller;
   }
 
-  static void store({
+  /// Parks [controller] and returns a different view this replaces, if any.
+  ///
+  /// The caller must destroy the returned view: nothing else refers to it, so
+  /// it would stay hidden with its web process running until the app exits.
+  static WebViewControllerWebKitGTK? store({
     required String keepAliveId,
     required int viewId,
     required WebViewControllerWebKitGTK controller,
   }) {
+    final previous = _entries[keepAliveId];
     _entries[keepAliveId] = _Entry(viewId: viewId, controller: controller);
+    return previous != null && previous.viewId != viewId
+        ? previous.controller
+        : null;
   }
 
   static WebViewControllerWebKitGTK? release(String keepAliveId) {

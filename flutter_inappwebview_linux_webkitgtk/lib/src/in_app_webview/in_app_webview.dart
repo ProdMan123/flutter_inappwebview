@@ -26,6 +26,7 @@ class LinuxWebKitGtkInAppWebViewWidgetCreationParams
     super.onReceivedHttpError,
     super.onProgressChanged,
     super.onConsoleMessage,
+    super.onRenderProcessGone,
     super.shouldOverrideUrlLoading,
     @Deprecated('Use onLoadResourceWithCustomScheme instead')
     super.onLoadResourceCustomScheme,
@@ -60,6 +61,7 @@ class LinuxWebKitGtkInAppWebViewWidgetCreationParams
           onReceivedHttpError: params.onReceivedHttpError,
           onProgressChanged: params.onProgressChanged,
           onConsoleMessage: params.onConsoleMessage,
+          onRenderProcessGone: params.onRenderProcessGone,
           shouldOverrideUrlLoading: params.shouldOverrideUrlLoading,
           onLoadResourceCustomScheme: params.onLoadResourceCustomScheme,
           onLoadResourceWithCustomScheme:
@@ -127,6 +129,10 @@ class LinuxWebKitGtkInAppWebViewWidget extends PlatformInAppWebViewWidget {
   }
 }
 
+/// WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE and
+/// WEBKIT_NETWORK_ERROR_CANCELLED: a load stopped by policy or superseded.
+const Set<int> _cancelledLoadErrorCodes = {102, 302};
+
 class _LinuxInAppWebViewHost extends StatefulWidget {
   const _LinuxInAppWebViewHost({
     super.key,
@@ -146,8 +152,9 @@ class _LinuxInAppWebViewHostState extends State<_LinuxInAppWebViewHost> {
 
   @override
   void dispose() {
-    final isKeepAlive = _params.keepAlive != null;
-    _controller?.dispose(isKeepAlive: isKeepAlive);
+    // The overlay State owns the native view. Disposing it from here too would
+    // hide a keep-alive view that a new widget has already taken over.
+    if (_params.keepAlive == null) _controller?.releaseHandlers();
     _controller = null;
     super.dispose();
   }
@@ -188,11 +195,27 @@ class _LinuxInAppWebViewHostState extends State<_LinuxInAppWebViewHost> {
         if (c == null) return;
         _params.onReceivedError?.call(
           c,
-          WebResourceRequest(url: WebUri(url), method: 'GET'),
+          // load-failed only reports the main resource. Without this flag
+          // hosts treat the failure as a subresource and drop it.
+          WebResourceRequest(
+            url: WebUri(url),
+            method: 'GET',
+            isForMainFrame: true,
+          ),
           WebResourceError(
-            type: WebResourceErrorType.UNKNOWN,
+            type: _cancelledLoadErrorCodes.contains(code)
+                ? WebResourceErrorType.CANCELLED
+                : WebResourceErrorType.UNKNOWN,
             description: message,
           ),
+        );
+      },
+      onWebProcessTerminated: (didCrash) {
+        final c = _controller;
+        if (c == null) return;
+        _params.onRenderProcessGone?.call(
+          c,
+          RenderProcessGoneDetail(didCrash: didCrash),
         );
       },
       shouldOverrideUrlLoading: (url) async {

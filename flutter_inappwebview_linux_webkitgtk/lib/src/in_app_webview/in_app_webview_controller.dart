@@ -184,6 +184,9 @@ class LinuxWebKitGtkInAppWebViewController extends PlatformInAppWebViewControlle
     await controller?.dispose();
   }
 
+  /// Drops the JavaScript handlers without touching the native view.
+  void releaseHandlers() => _handlers.clear();
+
   @override
   Future<void> dispose({bool isKeepAlive = false}) async {
     await _native.dispose(keepAlive: isKeepAlive);

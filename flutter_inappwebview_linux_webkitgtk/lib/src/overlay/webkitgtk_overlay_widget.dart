@@ -27,6 +27,9 @@ class WebKitGtkOverlayWidget extends StatefulWidget {
   final void Function(String url) onLoadStart;
   final void Function(String url) onLoadStop;
   final void Function(String url, int code, String message) onLoadError;
+
+  /// The web process exited. [didCrash] is false for a memory-limit exit.
+  final void Function(bool didCrash)? onWebProcessTerminated;
   final Future<int> Function(String url) shouldOverrideUrlLoading;
   final Future<Map<String, dynamic>?> Function(WebResourceRequest request)?
       onLoadResourceWithCustomScheme;
@@ -45,6 +48,7 @@ class WebKitGtkOverlayWidget extends StatefulWidget {
     required this.onLoadStart,
     required this.onLoadStop,
     required this.onLoadError,
+    this.onWebProcessTerminated,
     required this.shouldOverrideUrlLoading,
     this.onLoadResourceWithCustomScheme,
     required this.onMessage,
@@ -63,7 +67,7 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
   WebViewControllerWebKitGTK? _controller;
   bool _isInitialized = false;
   bool _loggedRoute = false;
-  String? _loadError;
+  String? _initError;
   final GlobalKey _placeholderKey = GlobalKey();
   VoidCallback? _overlayGeometryListener;
   VoidCallback? _modalScopeListener;
@@ -209,7 +213,10 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    WebKitGtkChannelDispatcher.unregisterView(_viewId);
+    final ownsNativeView = WebKitGtkChannelDispatcher.unregisterView(
+      _viewId,
+      _handleMethodCall,
+    );
     if (_forceSyncHandler != null) {
       WebKitGtkOverlayHooks.unregisterSyncHandler(_forceSyncHandler!);
       _forceSyncHandler = null;
@@ -231,8 +238,11 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
     }
     disposeBoundsSync();
     overlayNativeVisible = false;
-    setNativeVisibility(false);
-    _disposeWebView();
+    // A new widget took this keep-alive view over: it is theirs to show.
+    if (ownsNativeView) {
+      setNativeVisibility(false);
+      _disposeWebView();
+    }
     super.dispose();
   }
 
@@ -241,7 +251,9 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
     // When this subtree is moved offstage or replaced by a different flow
     // (e.g. settings), ensure native overlay is hidden immediately.
     overlayNativeVisible = false;
-    setNativeVisibility(false);
+    if (WebKitGtkChannelDispatcher.ownsView(_viewId, _handleMethodCall)) {
+      setNativeVisibility(false);
+    }
     super.deactivate();
   }
 
@@ -273,10 +285,15 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
         final url = call.arguments['url'] as String;
         final code = call.arguments['code'] as int;
         final message = call.arguments['message'] as String;
-        setState(() {
-          _loadError = 'Error loading $url (Code: $code): $message';
-        });
+        // The host decides what a failed load means. Replacing the placeholder
+        // here would drop the geometry anchor while the native overlay stays up,
+        // and a routine cancelled load would do it for good.
         widget.onLoadError(url, code, message);
+        break;
+      case 'onWebProcessTerminated':
+        widget.onWebProcessTerminated?.call(
+          call.arguments['didCrash'] == true,
+        );
         break;
       case 'shouldOverrideUrlLoading':
         final url = call.arguments['url'] as String;
@@ -338,11 +355,20 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
         WebKitGtkNativeHealth.fromChannel(result),
       );
 
-      _controller = WebViewControllerWebKitGTK(_viewId);
-      widget.onWebViewCreated(_controller!);
+      final created = WebViewControllerWebKitGTK(_viewId);
+      if (!mounted) {
+        // dispose() ran during the round trip and saw no controller, so this
+        // view has no other owner. It was never loaded, so it is not worth
+        // parking even when keep-alive was requested.
+        await created.dispose();
+        return;
+      }
+      _controller = created;
+      widget.onWebViewCreated(created);
 
-      await _controller!.addJavaScriptChannel('emailComposer');
-      await _controller!.addJavaScriptChannel('openExternalUrl');
+      await created.addJavaScriptChannel('emailComposer');
+      await created.addJavaScriptChannel('openExternalUrl');
+      if (!mounted) return;
 
       if (widget.initialUrl != null) {
         await _controller!.loadUrl(
@@ -356,12 +382,14 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
         );
       }
 
+      if (!mounted) return;
       setState(() => _isInitialized = true);
       scheduleNativeBoundsSync();
     } catch (e) {
       final health = _healthFromCreateError(e);
       WebKitGtkOverlayHooks.reportNativeHealth(health);
-      setState(() => _loadError = health.toDiagnosticText());
+      if (!mounted) return;
+      setState(() => _initError = health.toDiagnosticText());
       widget.onLoadError('', -1, 'Failed to initialize WebView: ${health.reason ?? e}');
     }
   }
@@ -399,16 +427,20 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
 
   Future<void> _disposeWebView() async {
     if (_controller == null) return;
+    final controller = _controller!;
     final keepAliveId = widget.keepAlive?.id;
     try {
-      await _controller!.dispose(keepAlive: keepAliveId != null);
-      if (keepAliveId != null) {
-        WebKitGtkKeepAlivePool.store(
-          keepAliveId: keepAliveId,
-          viewId: _viewId,
-          controller: _controller!,
-        );
-      }
+      // Park before the first await so a widget mounted during the round trip
+      // finds this view instead of creating a second one.
+      final displaced = keepAliveId == null
+          ? null
+          : WebKitGtkKeepAlivePool.store(
+              keepAliveId: keepAliveId,
+              viewId: _viewId,
+              controller: controller,
+            );
+      await controller.dispose(keepAlive: keepAliveId != null);
+      await displaced?.dispose();
     } catch (_) {}
   }
 
@@ -461,26 +493,8 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
       });
     }
 
-    if (!_isInitialized) {
-      return Container(
-        color: Colors.grey.shade200,
-        child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 16),
-              Text(
-                'Initializing WebView...',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (_loadError != null) {
+    // Before the spinner: a failed create never becomes initialized.
+    if (_initError != null) {
       return Container(
         color: Colors.grey.shade200,
         child: Center(
@@ -497,12 +511,31 @@ class _WebKitGtkOverlayWidgetState extends State<WebKitGtkOverlayWidget>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  _loadError!,
+                  _initError!,
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ],
             ),
+          ),
+        ),
+      );
+    }
+
+    if (!_isInitialized) {
+      return Container(
+        color: Colors.grey.shade200,
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: 16),
+              Text(
+                'Initializing WebView...',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ],
           ),
         ),
       );

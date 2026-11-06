@@ -24,20 +24,22 @@ void main() {
   const reader = 1;
   const composer = 2;
   final received = <int, List<MethodCall>>{};
+  final handlers = <int, Future<dynamic> Function(MethodCall)>{};
 
   setUp(() {
     received.clear();
     for (final id in [reader, composer]) {
-      WebKitGtkChannelDispatcher.registerView(id, (call) async {
+      handlers[id] = (call) async {
         received.putIfAbsent(id, () => []).add(call);
         return call.method == 'shouldOverrideUrlLoading' ? 1 : 'from $id';
-      });
+      };
+      WebKitGtkChannelDispatcher.registerView(id, handlers[id]!);
     }
   });
 
   tearDown(() {
-    WebKitGtkChannelDispatcher.unregisterView(reader);
-    WebKitGtkChannelDispatcher.unregisterView(composer);
+    WebKitGtkChannelDispatcher.unregisterView(reader, handlers[reader]!);
+    WebKitGtkChannelDispatcher.unregisterView(composer, handlers[composer]!);
   });
 
   test('onMessage reaches the view that sent it, not the newest view',

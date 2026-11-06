@@ -66,7 +66,8 @@ Every native → Dart event that belongs to one view (`onMessage`, `onLoadStart`
 |---------|----------|
 | Network seal | `blockNetworkLoads` defaults to **on** (also when no settings map arrives). Blocked views get their own ephemeral context with a dead proxy, a content filter for `http(s)`/`ws(s)`, and a navigation allowlist (`about:`, `data:`, `blob:`, registered custom schemes, `file:` only with `allowFileAccess`). |
 | Navigation policy | If Dart gives no usable `shouldOverrideUrlLoading` answer, the navigation is refused. |
-| Web process sandbox | Enabled on every context when it can start: inside Flatpak, or with `bwrap` on `PATH` outside a snap. Reported as `webProcessSandbox` in native health. WebKit aborts if it cannot launch the sandbox, so test new targets; `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` is WebKit's own escape hatch. |
+| Web process sandbox | Enabled on every context when it can start: inside Flatpak, or outside a snap when `bwrap` and `xdg-dbus-proxy` are on `PATH` and a trial `bwrap` run succeeds. Reported as `webProcessSandbox` in native health. WebKit aborts the whole app if it cannot launch the sandbox, hence the trial run: on Ubuntu 24.04 `bwrap` is always installed but AppArmor blocks it (`unavailable_userns_denied`) until the app ships a profile granting `userns`. `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` is WebKit's own escape hatch. |
+| Web process exit | A crash or memory-limit exit reaches Dart as `onWebProcessTerminated` and then `onRenderProcessGone`. |
 | Shared context | Views that are neither incognito nor network-blocked share one context. Context-wide state (cache model, cookie policy, proxy) is never set from a single view's settings. |
 | Permissions | Everything is denied except geolocation with `geolocationEnabled`. `<a ping>` requests are http(s) and fall to the network seal; WebKitGTK no longer offers a setting for them. |
 | Custom-scheme CORS | `Access-Control-Allow-Origin: *` is sent only to custom-scheme or opaque (`null`) origins, never to `http(s)` pages. |
@@ -78,3 +79,4 @@ Every native → Dart event that belongs to one view (`onMessage`, `onLoadStart`
 | Version | Since | Behavior |
 |---------|-------|----------|
 | 1 | `85566151` | Fail-closed network seal, `viewId` on view events, web-process sandbox, `setBounds` acknowledgment |
+| 2 | this branch | The sandbox turns on only after a trial `bwrap` run succeeds; `onWebProcessTerminated` reports web process exits |
