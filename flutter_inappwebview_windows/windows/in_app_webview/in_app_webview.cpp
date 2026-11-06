@@ -105,6 +105,28 @@ namespace flutter_inappwebview_plugin
     this->inAppBrowser = inAppBrowser;
   }
 
+  // toWebView2Response returns an owned reference; put_Response takes its own.
+  static void putWebResourceResponse(
+    const wil::com_ptr<ICoreWebView2WebResourceRequestedEventArgs>& args,
+    ICoreWebView2WebResourceResponse* ownedResponse)
+  {
+    wil::com_ptr<ICoreWebView2WebResourceResponse> response;
+    response.attach(ownedResponse);
+    if (response) {
+      failedLog(args->put_Response(response.get()));
+    }
+  }
+
+  static void denyWebResourceRequest(
+    const wil::com_ptr<ICoreWebView2Environment>& env,
+    const wil::com_ptr<ICoreWebView2WebResourceRequestedEventArgs>& args)
+  {
+    wil::com_ptr<ICoreWebView2WebResourceResponse> denied;
+    if (env && succeededOrLog(env->CreateWebResourceResponse(nullptr, 403, L"Forbidden", nullptr, &denied))) {
+      failedLog(args->put_Response(denied.get()));
+    }
+  }
+
   void InAppWebView::createInAppWebViewEnv(const HWND parentWindow, const bool& willBeSurface, WebViewEnvironment* webViewEnvironment, const std::shared_ptr<InAppWebViewSettings> initialSettings, std::function<void(wil::com_ptr<ICoreWebView2Environment> webViewEnv,
     wil::com_ptr<ICoreWebView2Controller> webViewController,
     wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)> completionHandler)
@@ -132,7 +154,10 @@ namespace flutter_inappwebview_plugin
             failedLog(webViewEnv10->CreateCoreWebView2CompositionControllerWithOptions(parentWindow, options.get(), Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
               [completionHandler, env](HRESULT result, wil::com_ptr<ICoreWebView2CompositionController> compositionController) -> HRESULT
               {
-                wil::com_ptr<ICoreWebView2Controller3> webViewController = compositionController.try_query<ICoreWebView2Controller3>();
+                wil::com_ptr<ICoreWebView2Controller3> webViewController;
+                if (compositionController) {
+                  webViewController = compositionController.try_query<ICoreWebView2Controller3>();
+                }
 
                 if (failedAndLog(result) || !webViewController) {
                   completionHandler(nullptr, nullptr, nullptr);
@@ -155,7 +180,10 @@ namespace flutter_inappwebview_plugin
             failedLog(webViewEnv3->CreateCoreWebView2CompositionController(parentWindow, Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
               [completionHandler, env](HRESULT result, wil::com_ptr<ICoreWebView2CompositionController> compositionController) -> HRESULT
               {
-                wil::com_ptr<ICoreWebView2Controller3> webViewController = compositionController.try_query<ICoreWebView2Controller3>();
+                wil::com_ptr<ICoreWebView2Controller3> webViewController;
+                if (compositionController) {
+                  webViewController = compositionController.try_query<ICoreWebView2Controller3>();
+                }
 
                 if (failedAndLog(result) || !webViewController) {
                   completionHandler(nullptr, nullptr, nullptr);
@@ -427,9 +455,13 @@ namespace flutter_inappwebview_plugin
               }
               auto isForMainFrame = pageFrameId_.empty() || string_equals(pageFrameId_, frameId);
               const auto requestUrl = url.value_or("");
+              // Loaded by the engine once allowed. Only registered custom schemes
+              // are fulfilled here; a file:// document (attachment preview) would
+              // otherwise miss the custom-scheme handler and be aborted.
               const auto isHttpDocument =
                 starts_with(requestUrl, std::string{ "http://" }) ||
-                starts_with(requestUrl, std::string{ "https://" });
+                starts_with(requestUrl, std::string{ "https://" }) ||
+                starts_with(requestUrl, std::string{ "file://" });
 
               auto markLoadStart = [this, url, isForMainFrame]()
                 {
@@ -652,9 +684,13 @@ namespace flutter_inappwebview_plugin
                     }
                     return false;
                   };
-                auto defaultBehaviour = [allowRequest, provideCustomSchemeDocument, isHttpDocument, method, headers](const std::optional<const NavigationActionPolicy> actionPolicy)
+                auto defaultBehaviour = [allowRequest, cancelRequest, provideCustomSchemeDocument, isHttpDocument, method, headers, blockNetworkLoads = settings->blockNetworkLoads](const std::optional<const NavigationActionPolicy> actionPolicy)
                   {
-                    if (isHttpDocument) {
+                    if (isHttpDocument && blockNetworkLoads) {
+                      // No answer from Dart (view disposing, handler threw).
+                      cancelRequest();
+                    }
+                    else if (isHttpDocument) {
                       allowRequest();
                     }
                     else {
@@ -674,7 +710,12 @@ namespace flutter_inappwebview_plugin
                 // through the Chrome Dev Protocol API
                 if (!map_contains(devToolsProtocolEventListener_, std::string("Fetch.requestPaused"))) {
                   // if a custom event listener is not found, continue the request
-                  allowRequest();
+                  if (settings->blockNetworkLoads && !channelDelegate) {
+                    cancelRequest();
+                  }
+                  else {
+                    allowRequest();
+                  }
                 }
               }
             }
@@ -1100,11 +1141,23 @@ namespace flutter_inappwebview_plugin
     auto add_WebResourceRequested_HResult = webView->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
         [this](
-          ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args)
+          ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* rawArgs)
         {
+          // Dart answers after this handler returns, possibly after this view is
+          // destroyed: the replies below keep the args alive themselves and reach
+          // members only through the alive check.
+          wil::com_ptr<ICoreWebView2WebResourceRequestedEventArgs> args = rawArgs;
+          const auto env = webViewEnv;
+          const std::weak_ptr<bool> alive = alive_;
+          const auto blockNetworkLoads = settings->blockNetworkLoads;
           wil::com_ptr<ICoreWebView2Deferral> deferral;
           wil::com_ptr<ICoreWebView2WebResourceRequest> webResourceRequest;
-          if (channelDelegate && succeededOrLog(args->get_Request(&webResourceRequest)) && succeededOrLog(args->GetDeferral(&deferral))) {
+          if (!channelDelegate) {
+            if (blockNetworkLoads) {
+              denyWebResourceRequest(env, args);
+            }
+          }
+          else if (succeededOrLog(args->get_Request(&webResourceRequest)) && succeededOrLog(args->GetDeferral(&deferral))) {
             auto request = std::make_shared<WebResourceRequest>(webResourceRequest);
 
             // The add_WebResourceRequested event is by default raised for file, http, and https URI schemes.
@@ -1113,22 +1166,22 @@ namespace flutter_inappwebview_plugin
             auto url = request->url.has_value() ? request->url.value() : "";
             auto isCustomScheme = !url.empty() && !starts_with(url, std::string{ "file://" }) && !starts_with(url, std::string{ "http://" }) && !starts_with(url, std::string{ "https://" });
 
-            auto onLoadResourceWithCustomSchemeCallback = [this, deferral, request, args]()
+            auto onLoadResourceWithCustomSchemeCallback = [this, alive, deferral, request, args, env]()
               {
-                if (channelDelegate) {
+                if (!alive.expired() && channelDelegate) {
                   auto callback = std::make_unique<WebViewChannelDelegate::LoadResourceWithCustomSchemeCallback>();
-                  auto defaultBehaviour = [this, deferral, args](const std::optional<std::shared_ptr<CustomSchemeResponse>> response)
+                  auto defaultBehaviour = [deferral](const std::optional<std::shared_ptr<CustomSchemeResponse>> response)
                     {
                       failedLog(deferral->Complete());
                     };
-                  callback->nonNullSuccess = [this, deferral, args](const std::shared_ptr<CustomSchemeResponse> response)
+                  callback->nonNullSuccess = [env, deferral, args](const std::shared_ptr<CustomSchemeResponse> response)
                     {
-                      args->put_Response(response->toWebView2Response(webViewEnv));
+                      putWebResourceResponse(args, response->toWebView2Response(env));
                       failedLog(deferral->Complete());
                       return false;
                     };
                   callback->defaultBehaviour = defaultBehaviour;
-                  callback->error = [this, defaultBehaviour](const std::string& error_code, const std::string& error_message, const flutter::EncodableValue* error_details)
+                  callback->error = [defaultBehaviour](const std::string& error_code, const std::string& error_message, const flutter::EncodableValue* error_details)
                     {
                       debugLog(error_code + ", " + error_message);
                       defaultBehaviour(std::nullopt);
@@ -1142,17 +1195,22 @@ namespace flutter_inappwebview_plugin
 
             if (settings->useShouldInterceptRequest) {
               auto callback = std::make_unique<WebViewChannelDelegate::ShouldInterceptRequestCallback>();
-              auto defaultBehaviour = [this, deferral, args](const std::optional<std::shared_ptr<WebResourceResponse>> response)
+              // No answer from Dart (view disposing, handler threw): a mail view
+              // must not fall through to the network.
+              auto defaultBehaviour = [env, deferral, args, blockNetworkLoads](const std::optional<std::shared_ptr<WebResourceResponse>> response)
                 {
+                  if (blockNetworkLoads) {
+                    denyWebResourceRequest(env, args);
+                  }
                   failedLog(deferral->Complete());
                 };
-              callback->nonNullSuccess = [this, deferral, args](const std::shared_ptr<WebResourceResponse> response)
+              callback->nonNullSuccess = [env, deferral, args](const std::shared_ptr<WebResourceResponse> response)
                 {
-                  args->put_Response(response->toWebView2Response(webViewEnv));
+                  putWebResourceResponse(args, response->toWebView2Response(env));
                   failedLog(deferral->Complete());
                   return false;
                 };
-              callback->nullSuccess = [this, deferral, args, isCustomScheme, onLoadResourceWithCustomSchemeCallback]()
+              callback->nullSuccess = [deferral, isCustomScheme, onLoadResourceWithCustomSchemeCallback]()
                 {
                   if (isCustomScheme) {
                     onLoadResourceWithCustomSchemeCallback();
@@ -1163,7 +1221,7 @@ namespace flutter_inappwebview_plugin
                   return false;
                 };
               callback->defaultBehaviour = defaultBehaviour;
-              callback->error = [this, defaultBehaviour](const std::string& error_code, const std::string& error_message, const flutter::EncodableValue* error_details)
+              callback->error = [defaultBehaviour](const std::string& error_code, const std::string& error_message, const flutter::EncodableValue* error_details)
                 {
                   debugLog(error_code + ", " + error_message);
                   defaultBehaviour(std::nullopt);

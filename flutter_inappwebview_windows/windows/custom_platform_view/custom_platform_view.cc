@@ -199,6 +199,16 @@ namespace flutter_inappwebview_plugin
   CustomPlatformView::~CustomPlatformView()
   {
     debugLog("dealloc CustomPlatformView");
+    // Channels hold raw handlers: MethodChannel's destructor does not unregister,
+    // so a later message for this texture id would call into freed memory.
+    UnregisterMethodCallHandler();
+    if (event_channel_) {
+      event_channel_->SetStreamHandler(nullptr);
+    }
+    if (view) {
+      view->onSurfaceSizeChanged(nullptr);
+      view->onCursorChanged(nullptr);
+    }
     event_sink_ = nullptr;
 
     // Unregistering finishes later on the raster thread, which keeps calling

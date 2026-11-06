@@ -131,6 +131,10 @@ namespace flutter_inappwebview_plugin
 
     if (keepAliveId.has_value() && map_contains(keepAliveWebViews, keepAliveId.value())) {
       auto webView = std::move(keepAliveWebViews.at(keepAliveId.value())->view);
+      // These point at the wrapper being destroyed, and the new wrapper registers
+      // its own only when Dart starts listening.
+      webView->onSurfaceSizeChanged(nullptr);
+      webView->onCursorChanged(nullptr);
       keepAliveWebViews.erase(keepAliveId.value());
       auto customPlatformView = std::make_unique<CustomPlatformView>(plugin->registrar->messenger(),
         plugin->registrar->texture_registrar(),
@@ -153,6 +157,16 @@ namespace flutter_inappwebview_plugin
         wil::com_ptr<ICoreWebView2Controller> webViewController,
         wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)
       {
+        // Two creates for one keep-alive id can be in flight (prewarm, then the
+        // reader mounting). The first to finish owns the id. Building a second
+        // view here would take over the channel and then be destroyed, leaving
+        // the channel calling freed memory.
+        if (keepAliveId.has_value() && map_contains(keepAliveWebViews, keepAliveId.value())) {
+          DestroyWindow(hwnd);
+          result_->Success(keepAliveWebViews.at(keepAliveId.value())->texture_id());
+          return;
+        }
+
         if (plugin && webViewEnv && webViewController && webViewCompositionController) {
           std::optional<std::vector<std::shared_ptr<UserScript>>> initialUserScripts = initialUserScriptList.has_value() ?
             functional_map(initialUserScriptList.value(), [](const flutter::EncodableValue& map) { return std::make_shared<UserScript>(std::get<flutter::EncodableMap>(map)); }) :

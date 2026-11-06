@@ -16,6 +16,9 @@ namespace flutter_inappwebview_plugin
     bool useOnLoadResource = false;
     bool useOnDownloadStart = false;
     bool useShouldInterceptRequest = false;
+    // Interception is the only network control here: when set, a request Dart
+    // did not answer is refused instead of continuing to the network.
+    bool blockNetworkLoads = false;
     std::string userAgent;
     bool javaScriptEnabled = true;
     bool transparentBackground = false;
