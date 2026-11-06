@@ -79,4 +79,4 @@ Every native → Dart event that belongs to one view (`onMessage`, `onLoadStart`
 | Version | Since | Behavior |
 |---------|-------|----------|
 | 1 | `85566151` | Fail-closed network seal, `viewId` on view events, web-process sandbox, `setBounds` acknowledgment |
-| 2 | this branch | The sandbox turns on only after a trial `bwrap` run succeeds; `onWebProcessTerminated` reports web process exits |
+| 2 | `5013d10e8` | The sandbox turns on only after a trial `bwrap` run succeeds; `onWebProcessTerminated` reports web process exits |
