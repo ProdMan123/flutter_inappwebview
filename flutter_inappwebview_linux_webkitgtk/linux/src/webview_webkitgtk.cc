@@ -816,7 +816,11 @@ void webview_webkitgtk_evaluate_javascript(
           }
           else if (jsc_value_is_number(value))
           {
-            result_str = g_strdup_printf("%.0f", jsc_value_to_double(value));
+            // JSON keeps fractions (a height of 123.5 or a 1.5 pixel ratio)
+            // that "%.0f" rounded away; whole numbers still read "42".
+            result_str = jsc_value_to_json(value, 0);
+            if (result_str == nullptr)
+              result_str = g_strdup_printf("%.17g", jsc_value_to_double(value));
           }
           else if (jsc_value_is_undefined(value) || jsc_value_is_null(value))
           {
