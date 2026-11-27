@@ -17,6 +17,16 @@ namespace
   const char kNetworkBlockFilterId[] = "scomm-block-remote";
   const char kDeadProxyUri[] = "http://127.0.0.1:1";
 
+  // URI of the one download Dart approved (NavigationActionPolicy.DOWNLOAD),
+  // kept on the WebKitWebView until that download starts.
+  const char kApprovedDownloadKey[] = "scomm-approved-download";
+  const char kDownloadGuardKey[] = "scomm-download-guard";
+
+  // The network-block filter compiled once for the process. Compiling it
+  // writes to disk and takes a moment; until it lands, a new view relies on
+  // the policy check and dead proxy alone.
+  WebKitUserContentFilter *g_network_block_filter = nullptr;
+
   // Safari content-blocker JSON. Block all http(s)/ws(s) — mail content is
   // appmsg://local. Do not except loopback (mail HTML must not GET local ports).
   const char kRemoteBlockFilterJson[] =
@@ -28,6 +38,8 @@ namespace
   struct NavigationDecisionContext
   {
     WebKitPolicyDecision *decision;
+    WebKitWebView *web_view;
+    gchar *uri;
   };
 
   struct ContentFilterApplyContext
@@ -60,11 +72,17 @@ namespace
     if (policy == 0)
       webkit_policy_decision_ignore(context->decision);
     else if (policy == 2)
+    {
+      g_object_set_data_full(G_OBJECT(context->web_view), kApprovedDownloadKey,
+                             g_strdup(context->uri), g_free);
       webkit_policy_decision_download(context->decision);
+    }
     else
       webkit_policy_decision_use(context->decision);
 
     g_object_unref(context->decision);
+    g_object_unref(context->web_view);
+    g_free(context->uri);
     delete context;
   }
 
@@ -232,10 +250,13 @@ namespace
       g_warning("Scomm WebKitGTK network content filter save failed: %s",
                 error->message);
     }
+    // Later views reuse this one instead of compiling their own.
+    if (filter && g_network_block_filter == nullptr)
+      g_network_block_filter = webkit_user_content_filter_ref(filter);
     // The view may have been unsealed while the filter compiled.
-    else if (ctx->web_view && ctx->manager && filter &&
-             g_object_get_data(G_OBJECT(ctx->web_view),
-                               "scomm-network-filter") != nullptr)
+    if (!error && ctx->web_view && ctx->manager && filter &&
+        g_object_get_data(G_OBJECT(ctx->web_view),
+                          "scomm-network-filter") != nullptr)
     {
       webkit_user_content_manager_remove_filter_by_id(ctx->manager,
                                                       kNetworkBlockFilterId);
@@ -282,6 +303,15 @@ namespace
     g_object_set_data(G_OBJECT(instance->web_view), "scomm-network-filter",
                       GINT_TO_POINTER(1));
 
+    if (g_network_block_filter != nullptr)
+    {
+      webkit_user_content_manager_remove_filter_by_id(
+          instance->user_content_manager, kNetworkBlockFilterId);
+      webkit_user_content_manager_add_filter(instance->user_content_manager,
+                                             g_network_block_filter);
+      return;
+    }
+
     g_autofree gchar *dir = g_build_filename(
         g_get_user_cache_dir(), "scomm-ai", "webkit-content-filters", nullptr);
     if (g_mkdir_with_parents(dir, 0700) != 0)
@@ -318,7 +348,6 @@ namespace
                                                        gpointer user_data)
   {
     WebViewWebKitGTK *inst = static_cast<WebViewWebKitGTK *>(user_data);
-    (void)web_view;
     if (!inst || !decision)
     {
       return FALSE;
@@ -392,7 +421,8 @@ namespace
                                fl_value_new_int((int64_t)inst->view_id));
       fl_value_set_string_take(args, "url", fl_value_new_string(uri));
       auto *context = new NavigationDecisionContext{
-          WEBKIT_POLICY_DECISION(g_object_ref(decision))};
+          WEBKIT_POLICY_DECISION(g_object_ref(decision)),
+          WEBKIT_WEB_VIEW(g_object_ref(web_view)), g_strdup(uri)};
       fl_method_channel_invoke_method(
           inst->method_channel, "shouldOverrideUrlLoading", args, nullptr,
           on_navigation_policy_result, context);
@@ -425,6 +455,40 @@ namespace
     // Default-deny everything else for a hardened generic viewer.
     webkit_permission_request_deny(request);
     return TRUE;
+  }
+
+  // A mail view must never save a file the app did not ask for. WebKit's own
+  // policy downloads a Content-Disposition: attachment response or an
+  // <a download> link straight into ~/Downloads, with no prompt.
+  void on_download_started(WebKitWebContext *context,
+                           WebKitDownload *download,
+                           gpointer user_data)
+  {
+    (void)context;
+    (void)user_data;
+    WebKitWebView *view = webkit_download_get_web_view(download);
+    WebKitURIRequest *request = webkit_download_get_request(download);
+    const gchar *uri = request ? webkit_uri_request_get_uri(request) : nullptr;
+    const gchar *approved =
+        view ? static_cast<const gchar *>(
+                   g_object_get_data(G_OBJECT(view), kApprovedDownloadKey))
+             : nullptr;
+    if (approved != nullptr && uri != nullptr && g_strcmp0(approved, uri) == 0)
+    {
+      g_object_set_data(G_OBJECT(view), kApprovedDownloadKey, nullptr);
+      return;
+    }
+    g_warning("Scomm WebKitGTK: cancelled a download the app did not ask for");
+    webkit_download_cancel(download);
+  }
+
+  void guard_context_downloads(WebKitWebContext *ctx)
+  {
+    if (!ctx || g_object_get_data(G_OBJECT(ctx), kDownloadGuardKey) != nullptr)
+      return;
+    g_object_set_data(G_OBJECT(ctx), kDownloadGuardKey, GINT_TO_POINTER(1));
+    g_signal_connect(ctx, "download-started", G_CALLBACK(on_download_started),
+                     nullptr);
   }
 
 } // namespace
@@ -460,6 +524,7 @@ WebKitWebContext *webview_webkitgtk_create_context_from_flutter_settings(
   }
 
   apply_context_level_from_map(ctx, map);
+  guard_context_downloads(ctx);
   return ctx;
 }
 
