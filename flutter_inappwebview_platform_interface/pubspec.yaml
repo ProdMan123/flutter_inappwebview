@@ -13,6 +13,9 @@ topics:
   - inappwebview
   - browser
 
+# A fork with path dependencies between its packages; never published.
+publish_to: none
+
 environment:
   sdk: ^3.8.0
   flutter: ">=3.32.0"
