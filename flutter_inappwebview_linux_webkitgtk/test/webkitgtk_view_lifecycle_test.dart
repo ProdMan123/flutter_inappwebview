@@ -1,10 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview_linux_webkitgtk/flutter_inappwebview_linux_webkitgtk.dart';
-import 'package:flutter_inappwebview_linux_webkitgtk/src/overlay/webkitgtk_channel_dispatcher.dart';
 import 'package:flutter_inappwebview_linux_webkitgtk/src/overlay/webkitgtk_keep_alive_pool.dart';
 import 'package:flutter_inappwebview_linux_webkitgtk/src/overlay/webview_controller_webkitgtk.dart';
 import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_platform_interface.dart';

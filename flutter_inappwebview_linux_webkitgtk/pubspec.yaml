@@ -8,14 +8,16 @@ issue_tracker: https://github.com/fl-start/flutter_inappwebview/issues
 publish_to: none
 
 environment:
-  sdk: ^3.8.0
-  flutter: ">=3.32.0"
+  # material_ui (Flutter's Material library outside the SDK) needs these.
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
 
 dependencies:
   flutter:
     sdk: flutter
   flutter_inappwebview_platform_interface:
     path: ../flutter_inappwebview_platform_interface
+  material_ui: ^1.0.0
 
 dev_dependencies:
   flutter_test:
