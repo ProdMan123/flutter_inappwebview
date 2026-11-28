@@ -65,6 +65,28 @@ static void script_handler_user_data_free(gpointer data)
   g_free(handler_data);
 }
 
+// Message handlers live in this isolated script world, so page scripts and
+// iframes never see window.webkit.messageHandlers: WebKitGTK exposes a handler
+// registered in the page world to every frame, the sandboxed mail body
+// included, and cannot tell Dart which frame posted. Only the relay below, in
+// the top frame, reaches them.
+static const char kBridgeWorld[] = "scomm-bridge";
+
+// Runs in kBridgeWorld, top frame only. The page's bridge hands each call
+// over as a cancelable DOM event (the one thing both worlds share, carrying a
+// string); preventDefault() tells the page it was posted.
+static const char kBridgeRelayScript[] =
+    "(function(){"
+    "document.addEventListener('scomm-bridge-post',function(e){"
+    "try{"
+    "var m=JSON.parse(e.detail),"
+    "h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers[m.name];"
+    "if(!h){return;}"
+    "h.postMessage(m.body);e.preventDefault();"
+    "}catch(err){}"
+    "},true);"
+    "})();";
+
 static const char kInAppWebViewBridgeScript[] =
     "(function(){"
     "if(window.flutter_inappwebview&&window.flutter_inappwebview.callHandler){return;}"
@@ -72,8 +94,12 @@ static const char kInAppWebViewBridgeScript[] =
     // so ids carry a per-document prefix: a late reply to the previous document
     // must not settle a promise in this one.
     "var seq=0,pending={},doc=Date.now().toString(36)+Math.random().toString(36).slice(2);"
+    // Not handled means no relay or no such handler: fail the call, do not
+    // leave its promise waiting forever.
     "function wkPost(name,body){"
-    "window.webkit.messageHandlers[name].postMessage(body);"
+    "var ev=new CustomEvent('scomm-bridge-post',"
+    "{cancelable:true,detail:JSON.stringify({name:String(name),body:body})});"
+    "if(document.dispatchEvent(ev)){throw new Error('No JavaScript handler '+name);}"
     "}"
     "window.flutter_inappwebview={"
     "callHandler:function(name){"
@@ -157,6 +183,16 @@ static void webview_webkitgtk_inject_bridge_script(WebViewWebKitGTK *instance)
   {
     return;
   }
+
+  WebKitUserScript *relay = webkit_user_script_new_for_world(
+      kBridgeRelayScript,
+      WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+      WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+      kBridgeWorld,
+      nullptr,
+      nullptr);
+  webkit_user_content_manager_add_script(instance->user_content_manager, relay);
+  webkit_user_script_unref(relay);
 
   WebKitUserScript *script = webkit_user_script_new(
       kInAppWebViewBridgeScript,
@@ -1157,8 +1193,14 @@ void webview_webkitgtk_register_message_handler(
 
   g_print("🐧 Registering message handler: %s\n", handler_name);
 
-  webkit_user_content_manager_register_script_message_handler(
-      instance->user_content_manager, handler_name);
+  // In kBridgeWorld only; see kBridgeWorld.
+  if (!webkit_user_content_manager_register_script_message_handler_in_world(
+          instance->user_content_manager, handler_name, kBridgeWorld))
+  {
+    g_warning("Scomm WebKitGTK: could not register JavaScript handler %s",
+              handler_name);
+    return;
+  }
 
   ScriptHandlerUserData *handler_data = g_new0(ScriptHandlerUserData, 1);
   handler_data->instance = instance;

@@ -151,6 +151,9 @@ class LinuxWebKitGtkInAppWebViewController extends PlatformInAppWebViewControlle
         result = await handler(args);
       } else if (handler is JavaScriptHandlerFunction) {
         final requestUrl = await getUrl() ?? WebUri('about:blank');
+        // Native registers handlers in an isolated script world that only
+        // the top frame's relay reaches, so the message did come from the
+        // main frame, at the view's current URL.
         result = await handler(
           JavaScriptHandlerFunctionData(
             args: args,
