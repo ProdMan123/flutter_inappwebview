@@ -24,32 +24,26 @@ Repository: https://github.com/fl-start/flutter_inappwebview
   **`flutter_inappwebview_linux_webkitgtk`** (GtkOverlay + WebKitGTK 4.1) instead.
   WebKitGTK 4.0 / libsoup 2 are unsupported.
 
-## Consumer pinning (`tool/secmail_pins.yaml`)
+## Consumer pinning
 
-Canonical pin manifest for secMail lives at [`tool/secmail_pins.yaml`](../tool/secmail_pins.yaml).
-Every tier tracks `master` (`ref: master`); the consumer's `pubspec.lock` records
-the exact commit, and `flutter pub upgrade <package>` moves it.
-
-Example `pubspec.yaml` override (same repo URL and ref, different paths):
+An app depends on the umbrella package only. Its platform packages are path
+dependencies inside this repo, so pub takes all of them from the same commit:
 
 ```yaml
-dependency_overrides:
-  flutter_inappwebview_platform_interface:
+dependencies:
+  flutter_inappwebview:
     git:
       url: https://github.com/fl-start/flutter_inappwebview.git
       ref: master
-      path: flutter_inappwebview_platform_interface
-  flutter_inappwebview_windows:
-    git:
-      url: https://github.com/fl-start/flutter_inappwebview.git
-      ref: master
-      path: flutter_inappwebview_windows
-  flutter_inappwebview_linux_webkitgtk:
-    git:
-      url: https://github.com/fl-start/flutter_inappwebview.git
-      ref: master
-      path: flutter_inappwebview_linux_webkitgtk
+      path: flutter_inappwebview
 ```
+
+`pubspec.lock` records the commit; `flutter pub upgrade flutter_inappwebview`
+moves every tier together. Do not add git dependencies or overrides for the
+platform packages: pub treats `master` and the umbrella's resolved commit as
+different sources and refuses to resolve. The Linux package's own API
+(overlay hooks, custom schemes, native health) is re-exported as
+`package:flutter_inappwebview/linux_webkitgtk.dart`.
 
 `platform_interface` must remain API-compatible with every platform package.
 
