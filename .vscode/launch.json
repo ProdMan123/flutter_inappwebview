@@ -65,26 +65,6 @@
       "flutterMode": "release"
     },
     {
-      "name": "flutter_inappwebview_linux",
-      "cwd": "flutter_inappwebview_linux",
-      "request": "launch",
-      "type": "dart"
-    },
-    {
-      "name": "flutter_inappwebview_linux (profile mode)",
-      "cwd": "flutter_inappwebview_linux",
-      "request": "launch",
-      "type": "dart",
-      "flutterMode": "profile"
-    },
-    {
-      "name": "flutter_inappwebview_linux (release mode)",
-      "cwd": "flutter_inappwebview_linux",
-      "request": "launch",
-      "type": "dart",
-      "flutterMode": "release"
-    },
-    {
       "name": "flutter_inappwebview_macos",
       "cwd": "flutter_inappwebview_macos",
       "request": "launch",
@@ -246,26 +226,6 @@
     {
       "name": "ios example (release mode)",
       "cwd": "flutter_inappwebview_ios/example",
-      "request": "launch",
-      "type": "dart",
-      "flutterMode": "release"
-    },
-    {
-      "name": "linux example",
-      "cwd": "flutter_inappwebview_linux/example",
-      "request": "launch",
-      "type": "dart"
-    },
-    {
-      "name": "linux example (profile mode)",
-      "cwd": "flutter_inappwebview_linux/example",
-      "request": "launch",
-      "type": "dart",
-      "flutterMode": "profile"
-    },
-    {
-      "name": "linux example (release mode)",
-      "cwd": "flutter_inappwebview_linux/example",
       "request": "launch",
       "type": "dart",
       "flutterMode": "release"

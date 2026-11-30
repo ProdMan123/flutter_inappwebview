@@ -19,39 +19,39 @@ Repository: https://github.com/fl-start/flutter_inappwebview
 
 ### Not used by secMail
 
-- `flutter_inappwebview_linux` — upstream **WPE** implementation. secMail uses
+- Upstream's **WPE** implementation, `flutter_inappwebview_linux`, was removed
+  from this fork on 2026-11-30: nothing here used it. secMail uses
   **`flutter_inappwebview_linux_webkitgtk`** (GtkOverlay + WebKitGTK 4.1) instead.
   WebKitGTK 4.0 / libsoup 2 are unsupported.
 
 ## Consumer pinning (`tool/secmail_pins.yaml`)
 
 Canonical pin manifest for secMail lives at [`tool/secmail_pins.yaml`](../tool/secmail_pins.yaml).
-Each tier has its own `ref` (full commit SHA). Tiers may share the same SHA when
-everything was tested together; bump only the tier you changed after platform QA.
+Every tier tracks `master` (`ref: master`); the consumer's `pubspec.lock` records
+the exact commit, and `flutter pub upgrade <package>` moves it.
 
-Example `pubspec.yaml` override (same repo URL, different paths/refs):
+Example `pubspec.yaml` override (same repo URL and ref, different paths):
 
 ```yaml
 dependency_overrides:
   flutter_inappwebview_platform_interface:
     git:
       url: https://github.com/fl-start/flutter_inappwebview.git
-      ref: <shared-sha>
+      ref: master
       path: flutter_inappwebview_platform_interface
   flutter_inappwebview_windows:
     git:
       url: https://github.com/fl-start/flutter_inappwebview.git
-      ref: <windows-sha>
+      ref: master
       path: flutter_inappwebview_windows
   flutter_inappwebview_linux_webkitgtk:
     git:
       url: https://github.com/fl-start/flutter_inappwebview.git
-      ref: <linux-sha>
+      ref: master
       path: flutter_inappwebview_linux_webkitgtk
 ```
 
-`platform_interface` must remain API-compatible with every platform package ref
-you pin.
+`platform_interface` must remain API-compatible with every platform package.
 
 ## PR policy (avoid Linux ↔ Windows ping-pong)
 
